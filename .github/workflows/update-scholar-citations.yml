@@ -1,0 +1,51 @@
+name: Update scholar citations
+
+# Refreshes _data/scholar_citations.yml (per-paper counts + total) so the
+# homepage badge stays current. Runs Monday, Wednesday and Friday.
+on:
+  schedule:
+    - cron: "0 0 * * 1,3,5" # 00:00 UTC = 08:00 Asia/Shanghai
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write # needed to dispatch the deploy workflow
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    # keep forks from hitting Google Scholar
+    if: github.repository == 'sdwyc/sdwyc.github.io'
+    steps:
+      - name: Checkout 🛎️
+        uses: actions/checkout@v4
+
+      - name: Setup Python 🐍
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Fetch citation counts 🔢
+        run: python3 bin/update_scholar_citations.py
+
+      - name: Commit if changed 📝
+        id: commit
+        run: |
+          if git diff --quiet -- _data/scholar_citations.yml; then
+            echo "No change in citation counts"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add _data/scholar_citations.yml
+          git commit -m "chore: refresh scholar citations"
+          git push
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+
+      - name: Trigger deploy 🚀
+        # pushes made with GITHUB_TOKEN do not fire other workflows, so ask
+        # "Deploy site" (it has workflow_dispatch) to run explicitly
+        if: steps.commit.outputs.changed == 'true'
+        run: gh workflow run deploy.yml --ref main
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
