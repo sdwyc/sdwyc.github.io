@@ -18,10 +18,13 @@ import re
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 PROFILE = "https://scholar.google.com/citations?hl=en&user={uid}&c_size=100"
 READER = "https://r.jina.ai/" + PROFILE
+CODETABS = "https://api.codetabs.com/v1/proxy?quest="
+ALLORIGINS = "https://api.allorigins.win/raw?url="
 UA = (
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
@@ -57,7 +60,23 @@ def fetch_reader(uid):
     )
 
 
-SOURCES = (("google", fetch_direct), ("reader", fetch_reader))
+def fetch_codetabs(uid):
+    """Free CORS/text proxy - fetches server-side, returns the raw body."""
+    target = urllib.parse.quote(PROFILE.format(uid=uid), safe="")
+    return get(CODETABS + target, {"User-Agent": UA})
+
+
+def fetch_allorigins(uid):
+    target = urllib.parse.quote(PROFILE.format(uid=uid), safe="")
+    return get(ALLORIGINS + target, {"User-Agent": UA})
+
+
+SOURCES = (
+    ("google", fetch_direct),
+    ("codetabs", fetch_codetabs),
+    ("allorigins", fetch_allorigins),
+    ("reader", fetch_reader),
+)
 
 
 def fetch(uid):
