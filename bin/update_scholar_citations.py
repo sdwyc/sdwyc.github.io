@@ -4,19 +4,24 @@
 The per-article endpoint (view_op=view_citation) is protected by an anti-bot
 redirect, but the author profile page still renders every paper with its
 "cited by" count plus the profile totals (citations / h-index / i10).
-One request is enough.
+
+Google blocks datacenter IPs (GitHub runners get 403), so the HTML is fetched
+through a chain of sources: direct first, then a public reader proxy.
 
 Usage:  python3 bin/update_scholar_citations.py [--userid XXXX]
 """
 
 import argparse
 import datetime
+import os
 import re
 import sys
 import time
+import urllib.error
 import urllib.request
 
 PROFILE = "https://scholar.google.com/citations?hl=en&user={uid}&c_size=100"
+READER = "https://r.jina.ai/" + PROFILE
 UA = (
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
@@ -33,21 +38,43 @@ def scholar_id_from_config(path="_config.yml"):
     sys.exit("scholar_userid not found in _config.yml")
 
 
+def get(url, headers, timeout=60):
+    req = urllib.request.Request(url, headers=headers)
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return r.read().decode("utf-8", "ignore")
+
+
+def fetch_direct(uid):
+    """Google itself - works from residential IPs, 403 from most clouds."""
+    return get(PROFILE.format(uid=uid), {"User-Agent": UA})
+
+
+def fetch_reader(uid):
+    """Public reader proxy - fetches server-side, returns the original HTML."""
+    return get(
+        READER.format(uid=uid),
+        {"User-Agent": UA, "X-Return-Format": "html", "Accept": "text/html"},
+    )
+
+
+SOURCES = (("google", fetch_direct), ("reader", fetch_reader))
+
+
 def fetch(uid):
     last = None
-    for attempt in range(1, ATTEMPTS + 1):
-        try:
-            req = urllib.request.Request(PROFILE.format(uid=uid), headers={"User-Agent": UA})
-            with urllib.request.urlopen(req, timeout=60) as r:
-                html = r.read().decode("utf-8", "ignore")
-            if "gsc_a_tr" in html or "gsc_rsb_std" in html:
-                return html
-            last = "profile page came back without citation data"
-        except Exception as exc:  # noqa: BLE001 - every transport error is worth retrying
-            last = f"{type(exc).__name__}: {exc}"
-        print(f"attempt {attempt}/{ATTEMPTS} failed - {last}", file=sys.stderr)
-        time.sleep(10 * attempt)
-    sys.exit(f"Google Scholar unavailable ({last}); existing data left untouched")
+    for name, fn in SOURCES:
+        for attempt in range(1, ATTEMPTS + 1):
+            try:
+                html = fn(uid)
+                if "gsc_a_tr" in html or "gsc_rsb_std" in html:
+                    print(f"Fetched profile via {name}")
+                    return html, None
+                last = f"{name}: page came back without citation data"
+            except Exception as exc:  # noqa: BLE001 - every transport error is retried
+                last = f"{name}: {type(exc).__name__}: {exc}"
+            print(f"{name} attempt {attempt}/{ATTEMPTS} failed - {last}", file=sys.stderr)
+            time.sleep(5 * attempt)
+    return None, last
 
 
 def parse_papers(html):
@@ -79,7 +106,13 @@ def main():
     ap.add_argument("--userid")
     uid = ap.parse_args().userid or scholar_id_from_config()
 
-    html = fetch(uid)
+    html, error = fetch(uid)
+    if html is None:
+        # Being blocked is an environment issue, not a repo bug: keep the last
+        # known numbers and let the workflow stay green instead of failing 3x/week.
+        msg = f"Google Scholar unreachable ({error}); {OUT} left untouched"
+        print(f"::warning::{msg}" if "GITHUB_ACTIONS" in os.environ else msg)
+        return
     counts = parse_papers(html)
     if not counts:
         sys.exit("Parsed 0 rows - Google Scholar layout changed; existing data left untouched")
@@ -96,8 +129,7 @@ def main():
         f"{uid}:",
     ]
     lines += [f"  {cid}: {n}" for cid, n in counts.items()]
-    if total is not None:
-        lines += ["total:", f"  {uid}: {total}"]
+    lines += ["total:", f"  {uid}: {total}"]
     open(OUT, "w", encoding="utf-8").write("\n".join(lines) + "\n")
 
     print(f"Wrote {len(counts)} entries to {OUT} (total citations: {total})")
